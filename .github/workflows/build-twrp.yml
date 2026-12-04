@@ -18,7 +18,7 @@ on:
 
 jobs:
   build-twrp:
-    name: Compile TWRP (twrp-10.0)
+    name: Compile TWRP (twrp-11)
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Device Tree Repository
@@ -173,14 +173,14 @@ jobs:
           sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
           sudo chmod a+x /usr/local/bin/repo
 
-      - name: Sync TWRP Minimal Manifest (twrp-10.0)
+      - name: Sync TWRP Minimal Manifest (twrp-11)
         if: github.event.inputs.mode != 'inspect_only'
         run: |
           mkdir -p ~/twrp
           cd ~/twrp
           git config --global user.name "TWRP Builder"
           git config --global user.email "builder@example.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-10.0
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-11
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: Copy Device Tree into TWRP Source
@@ -384,6 +384,6 @@ jobs:
         if: github.event.inputs.mode != 'inspect_only'
         uses: actions/upload-artifact@v4
         with:
-          name: TWRP-SM-G887N-a8sqlte-twrp-10.0
+          name: TWRP-SM-G887N-a8sqlte-twrp-11
           path: ~/out_artifacts/*
           retention-days: 30
