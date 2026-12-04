@@ -50,7 +50,7 @@ TARGET_USERIMAGES_USE_F2FS := false
 # Dynamic partitions disabled for SM-G887N Android 10 PIT layout
 
 # Android Version & AVB (Disabled for SM-G887N Oreo-launch PIT without vbmeta)
-PLATFORM_VERSION := 10
+PLATFORM_VERSION := 16.1.0
 PLATFORM_SECURITY_PATCH := 2099-12-31
 VENDOR_SECURITY_PATCH := 2099-12-31
 BOARD_AVB_ENABLE := false
@@ -69,7 +69,6 @@ RECOVERY_GRAPHICS_USE_LINELENGTH := true
 TW_BRIGHTNESS_PATH := "/sys/class/backlight/panel0-backlight/brightness"
 TW_MAX_BRIGHTNESS := 255
 TW_DEFAULT_BRIGHTNESS := 120
-TW_SCREEN_BLANK_ON_BOOT := true
 TW_NO_SCREEN_TIMEOUT := true
 TW_EXTRA_LANGUAGES := true
 TW_DEFAULT_LANGUAGE := vi
