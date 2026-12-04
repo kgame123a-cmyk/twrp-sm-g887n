@@ -117,10 +117,13 @@ jobs:
               try:
                   decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
                   k_raw = decomp.decompress(kernel_bytes[idx:])
-                  print("Decompressed kernel size:", len(k_raw), "trailing_dtb_bytes:", len(decomp.unused_data))
+                  print("Decompressed kernel size:", len(k_raw), "trailing_dtb_bytes:", len(decomp.unused_data), "dtb_magic:", decomp.unused_data[:4].hex())
                   for marker in [b"proca_config\x00", b"pa_config", b"five", b"rkp_", b"uh_call", b"defex", b"skip_initramfs", b"always_enforce", b"selinux"]:
                       m_name = marker.rstrip(b"\x00").decode("utf-8", "ignore")
                       print("kernel_has_" + m_name + ":", k_raw.count(marker))
+                  print("hexpatch_rkp_matches:", k_raw.count(bytes.fromhex("49010054011440B93FA00F71E9000054010840B93FA00F7189000054001840B91FA00F7188010054")))
+                  print("hexpatch_defex_matches:", k_raw.count(bytes.fromhex("821B8012")))
+                  print("hexpatch_proca_matches:", k_raw.count(bytes.fromhex("70726F63615F636F6E66696700")))
                   ik_start = k_raw.find(b"IKCFG_ST")
                   ik_end = k_raw.find(b"IKCFG_ED")
                   if ik_start != -1 and ik_end != -1:
@@ -206,7 +209,7 @@ jobs:
             sed -i '/TARGET_PREBUILT_DTB/d' "$BOARD_CFG"
           fi
           python3 - << 'PYEOF'
-          import os, re, struct
+          import gzip, os, re, struct, zlib
 
           stock_path = "stock_recovery.img"
           board_cfg_path = os.path.expanduser("~/twrp/device/samsung/a8sqlte/BoardConfig.mk")
@@ -294,6 +297,51 @@ jobs:
 
           with open(board_cfg_path, "w") as f:
               f.write(cfg)
+
+          k_img_path = os.path.join(prebuilt_dir, "Image.gz-dtb")
+          if os.path.exists(k_img_path):
+              with open(k_img_path, "rb") as kf:
+                  k_blob = kf.read()
+              gz_idx = k_blob.find(b"\x1f\x8b\x08")
+              if gz_idx != -1:
+                  decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                  k_raw = decomp.decompress(k_blob[gz_idx:])
+                  dtb_tail = decomp.unused_data
+                  patches = [
+                      (
+                          "Samsung_RKP",
+                          bytes.fromhex("49010054011440B93FA00F71E9000054010840B93FA00F7189000054001840B91FA00F7188010054"),
+                          bytes.fromhex("A1020054011440B93FA00F7140020054010840B93FA00F71E0010054001840B91FA00F7181010054"),
+                      ),
+                      (
+                          "Samsung_DEFEX",
+                          bytes.fromhex("821B8012"),
+                          bytes.fromhex("E2FF8F12"),
+                      ),
+                      (
+                          "Samsung_PROCA",
+                          bytes.fromhex("70726F63615F636F6E66696700"),
+                          bytes.fromhex("70726F63615F6D616769736B00"),
+                      ),
+                  ]
+                  total_patched = 0
+                  for pname, pat, rep in patches:
+                      cnt = k_raw.count(pat)
+                      print("kernel_patch", pname, "matches:", cnt)
+                      if cnt > 0:
+                          k_raw = k_raw.replace(pat, rep)
+                          total_patched += cnt
+                  if total_patched > 0:
+                      new_gz = gzip.compress(k_raw, compresslevel=9)
+                      patched_blob = k_blob[:gz_idx] + new_gz + dtb_tail
+                      v_decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                      v_raw = v_decomp.decompress(patched_blob[gz_idx:])
+                      assert len(v_raw) == len(k_raw) and v_decomp.unused_data == dtb_tail, "Kernel recompress verification failed"
+                      with open(k_img_path, "wb") as kf:
+                          kf.write(patched_blob)
+                      print("Patched Image.gz-dtb saved:", len(patched_blob), "bytes, dtb_tail:", len(dtb_tail), "magic:", dtb_tail[:4].hex())
+                  else:
+                      print("No Samsung hexpatch patterns matched; keeping original Image.gz-dtb")
           PYEOF
           ls -lh ~/twrp/device/samsung/a8sqlte/prebuilt/
 
@@ -317,6 +365,29 @@ jobs:
           fi
           python3 -c 'import os; d=open(os.path.expanduser("~/out_artifacts/recovery.img"),"rb").read(); print("final_size:", len(d), "ends_with_SEANDROIDENFORCE:", d.endswith(b"SEANDROIDENFORCE"))' || true
           python3 ~/twrp/system/tools/mkbootimg/unpack_bootimg.py --boot_img ~/out_artifacts/recovery.img --out /tmp/final_verify || true
+          python3 - << 'VERIFY_EOF'
+          import gzip, os, struct, subprocess
+          rd = "/tmp/final_verify/ramdisk"
+          if os.path.exists(rd):
+              with open(rd, "rb") as f:
+                  rbytes = f.read()
+              print("built_ramdisk_size:", len(rbytes), "magic:", rbytes[:4].hex())
+              if rbytes[:2] == b"\x1f\x8b":
+                  os.makedirs("/tmp/final_rd", exist_ok=True)
+                  with open("/tmp/final_rd.cpio", "wb") as cf:
+                      cf.write(gzip.decompress(rbytes))
+                  subprocess.run("cd /tmp/final_rd && cpio -idmu < /tmp/final_rd.cpio 2>/dev/null || true", shell=True)
+                  for chk in ["init", "init.rc", "init.recovery.qcom.rc", "sepolicy", "system/etc/recovery.fstab", "system/etc/twrp.flags"]:
+                      print("built_has_" + chk + ":", os.path.exists(os.path.join("/tmp/final_rd", chk)))
+                  sep = "/tmp/final_rd/sepolicy"
+                  if os.path.exists(sep):
+                      with open(sep, "rb") as sf:
+                          shdr = sf.read(64)
+                      if len(shdr) >= 20 and struct.unpack("<I", shdr[:4])[0] == 0xf97cff8c:
+                          sl = struct.unpack("<I", shdr[4:8])[0]
+                          sv = struct.unpack("<I", shdr[8 + sl:12 + sl])[0]
+                          print("built_sepolicy_policyvers:", sv)
+          VERIFY_EOF
           ls -lh ~/out_artifacts/recovery.img
           cd ~/out_artifacts
           if [ -f vbmeta.img ]; then
