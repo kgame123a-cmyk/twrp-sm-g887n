@@ -33,7 +33,7 @@ ALLOW_MISSING_DEPENDENCIES := true
 TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/Image.gz-dtb
 # Header version 0: DTB is appended to Image.gz-dtb
 
-BOARD_KERNEL_CMDLINE := console=null androidboot.hardware=qcom video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 swiotlb=1 firmware_class.path=/vendor/firmware_mnt/image androidboot.selinux=permissive
+BOARD_KERNEL_CMDLINE := console=null androidboot.hardware=qcom video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 swiotlb=1 firmware_class.path=/vendor/firmware_mnt/image
 BOARD_KERNEL_BASE := 0x00000000
 BOARD_KERNEL_PAGESIZE := 4096
 BOARD_KERNEL_IMAGE_NAME := Image.gz-dtb
@@ -50,7 +50,7 @@ TARGET_USERIMAGES_USE_F2FS := false
 # Dynamic partitions disabled for SM-G887N Android 10 PIT layout
 
 # Android Version & AVB (Disabled for SM-G887N Oreo-launch PIT without vbmeta)
-PLATFORM_VERSION := 16.1.0
+PLATFORM_VERSION := 10
 PLATFORM_SECURITY_PATCH := 2099-12-31
 VENDOR_SECURITY_PATCH := 2099-12-31
 BOARD_AVB_ENABLE := false
@@ -84,13 +84,12 @@ TW_INCLUDE_RESETPROP := true
 TW_INCLUDE_REPACKTOOLS := true
 TARGET_USES_MKE2FS := true
 
-BOARD_ROOT_EXTRA_FOLDERS := efs odm carrier preload
+BOARD_ROOT_EXTRA_FOLDERS := efs sec_efs odm carrier preload
 
 # Encryption (Samsung FDE length=-16384)
 TW_INCLUDE_CRYPTO := true
 TW_INCLUDE_CRYPTO_FBE := false
 TW_INCLUDE_FBE_METADATA_DECRYPT := false
 # FDE layout (wait,length=-16384 in stock recovery.fstab)
-TW_KEYMASTER_VERSION := 4.0
 TWRP_INCLUDE_LOGCAT := true
 TARGET_USES_LOGD := true

@@ -17,7 +17,7 @@ unzip -o "$(ls -t ~/storage/downloads/twrp-tree-*.zip | head -n 1)" -d ~/twrp-bu
 
 ## 3. Chạy biên dịch trên GitHub Actions
 1. Vào tab **Actions** trên repo GitHub -> chọn **Build TWRP for SM-G887N (a8sqlte)** -> bấm **Run workflow**.
-2. Sau khoảng 25–40 phút, tải artifact `TWRP-SM-G887N-a8sqlte-twrp-11` chứa:
+2. Sau khoảng 25–40 phút, tải artifact `TWRP-SM-G887N-a8sqlte-twrp-10.0` chứa:
    - `recovery.img`
    - `twrp-sm-g887n-a8sqlte.tar` (đã đóng gói sẵn recovery.img)
 
