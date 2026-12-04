@@ -119,7 +119,8 @@ jobs:
                   k_raw = decomp.decompress(kernel_bytes[idx:])
                   print("Decompressed kernel size:", len(k_raw), "trailing_dtb_bytes:", len(decomp.unused_data))
                   for marker in [b"proca_config\x00", b"pa_config", b"five", b"rkp_", b"uh_call", b"defex", b"skip_initramfs", b"always_enforce", b"selinux"]:
-                      print(f"kernel_has_{marker.rstrip(b'\\x00').decode('utf-8','ignore')}:", k_raw.count(marker))
+                      m_name = marker.rstrip(b"\x00").decode("utf-8", "ignore")
+                      print("kernel_has_" + m_name + ":", k_raw.count(marker))
                   ik_start = k_raw.find(b"IKCFG_ST")
                   ik_end = k_raw.find(b"IKCFG_ED")
                   if ik_start != -1 and ik_end != -1:
