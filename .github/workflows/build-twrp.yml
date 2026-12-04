@@ -18,7 +18,7 @@ on:
 
 jobs:
   build-twrp:
-    name: Compile TWRP (twrp-11)
+    name: Compile TWRP (twrp-10.0)
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Device Tree Repository
@@ -173,21 +173,25 @@ jobs:
           sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
           sudo chmod a+x /usr/local/bin/repo
 
-      - name: Sync TWRP Minimal Manifest (twrp-11)
+      - name: Sync TWRP Minimal Manifest (twrp-10.0)
         if: github.event.inputs.mode != 'inspect_only'
         run: |
           mkdir -p ~/twrp
           cd ~/twrp
           git config --global user.name "TWRP Builder"
           git config --global user.email "builder@example.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-11
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b twrp-10.0
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: Copy Device Tree into TWRP Source
         if: github.event.inputs.mode != 'inspect_only'
         run: |
-          mkdir -p ~/twrp/device/samsung/a8sqlte
+          mkdir -p ~/twrp/device/samsung/a8sqlte/recovery/root
           cp -r ${{ github.workspace }}/device/samsung/a8sqlte/* ~/twrp/device/samsung/a8sqlte/
+          if [ ! -f ~/twrp/device/samsung/a8sqlte/recovery/root/init.recovery.qcom.rc ]; then
+            printf '%s\n' 'on init' '    write /sys/class/backlight/panel0-backlight/brightness 200' '    setprop sys.usb.configfs 1' '' 'on property:ro.boot.usbcontroller=*' '    setprop sys.usb.controller ${ro.boot.usbcontroller}' '' 'on fs' '    wait /dev/block/platform/soc/${ro.boot.bootdevice}' '    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice' > ~/twrp/device/samsung/a8sqlte/recovery/root/init.recovery.qcom.rc
+          fi
+          find ~/twrp/device/samsung/a8sqlte -maxdepth 4 | sort
 
       - name: Prepare Stock Kernel & DTB from recovery.img
         if: github.event.inputs.mode != 'inspect_only'
@@ -231,7 +235,7 @@ jobs:
             sed -i '/TARGET_PREBUILT_DTB/d' "$BOARD_CFG"
           fi
           python3 - << 'PYEOF'
-          import gzip, os, re, struct, zlib
+          import os, re, struct
 
           stock_path = "stock_recovery.img"
           board_cfg_path = os.path.expanduser("~/twrp/device/samsung/a8sqlte/BoardConfig.mk")
@@ -248,10 +252,6 @@ jobs:
           cmdline_main = data[64:576].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
           cmdline_extra = data[608:1632].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
           full_cmdline = " ".join(x for x in [cmdline_main, cmdline_extra] if x)
-          if "androidboot.selinux=" not in full_cmdline:
-              full_cmdline = (full_cmdline + " androidboot.selinux=permissive").strip()
-          else:
-              full_cmdline = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", full_cmdline)
 
           os_v = os_val >> 11
           os_ver_str = f"{(os_v >> 14) & 0x7f}.{(os_v >> 7) & 0x7f}.{os_v & 0x7f}"
@@ -319,51 +319,6 @@ jobs:
 
           with open(board_cfg_path, "w") as f:
               f.write(cfg)
-
-          k_img_path = os.path.join(prebuilt_dir, "Image.gz-dtb")
-          if os.path.exists(k_img_path):
-              with open(k_img_path, "rb") as kf:
-                  k_blob = kf.read()
-              gz_idx = k_blob.find(b"\x1f\x8b\x08")
-              if gz_idx != -1:
-                  decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                  k_raw = decomp.decompress(k_blob[gz_idx:])
-                  dtb_tail = decomp.unused_data
-                  patches = [
-                      (
-                          "Samsung_RKP",
-                          bytes.fromhex("49010054011440B93FA00F71E9000054010840B93FA00F7189000054001840B91FA00F7188010054"),
-                          bytes.fromhex("A1020054011440B93FA00F7140020054010840B93FA00F71E0010054001840B91FA00F7181010054"),
-                      ),
-                      (
-                          "Samsung_DEFEX",
-                          bytes.fromhex("821B8012"),
-                          bytes.fromhex("E2FF8F12"),
-                      ),
-                      (
-                          "Samsung_PROCA",
-                          bytes.fromhex("70726F63615F636F6E66696700"),
-                          bytes.fromhex("70726F63615F6D616769736B00"),
-                      ),
-                  ]
-                  total_patched = 0
-                  for pname, pat, rep in patches:
-                      cnt = k_raw.count(pat)
-                      print("kernel_patch", pname, "matches:", cnt)
-                      if cnt > 0:
-                          k_raw = k_raw.replace(pat, rep)
-                          total_patched += cnt
-                  if total_patched > 0:
-                      new_gz = gzip.compress(k_raw, compresslevel=9)
-                      patched_blob = k_blob[:gz_idx] + new_gz + dtb_tail
-                      v_decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                      v_raw = v_decomp.decompress(patched_blob[gz_idx:])
-                      assert len(v_raw) == len(k_raw) and v_decomp.unused_data == dtb_tail, "Kernel recompress verification failed"
-                      with open(k_img_path, "wb") as kf:
-                          kf.write(patched_blob)
-                      print("Patched Image.gz-dtb saved:", len(patched_blob), "bytes, dtb_tail:", len(dtb_tail), "magic:", dtb_tail[:4].hex())
-                  else:
-                      print("No Samsung hexpatch patterns matched; keeping original Image.gz-dtb")
           PYEOF
           ls -lh ~/twrp/device/samsung/a8sqlte/prebuilt/
 
@@ -373,7 +328,7 @@ jobs:
           cd ~/twrp
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
-          lunch twrp_a8sqlte-eng
+          lunch omni_a8sqlte-eng
           mka recoveryimage -j$(nproc --all)
 
 
@@ -429,6 +384,6 @@ jobs:
         if: github.event.inputs.mode != 'inspect_only'
         uses: actions/upload-artifact@v4
         with:
-          name: TWRP-SM-G887N-a8sqlte-twrp-11
+          name: TWRP-SM-G887N-a8sqlte-twrp-10.0
           path: ~/out_artifacts/*
           retention-days: 30
