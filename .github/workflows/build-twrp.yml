@@ -38,7 +38,7 @@ jobs:
             exit 1
           fi
           python3 - << 'INSPECT_EOF'
-          import gzip, os, struct, subprocess, zlib
+          import gzip, os, re, struct, subprocess, zlib
 
           with open("/tmp/stock_inspect.img", "rb") as f:
               data = f.read()
@@ -102,13 +102,17 @@ jobs:
                       sv = struct.unpack("<I", shdr[8 + sl:12 + sl])[0]
                       print("stock_sepolicy_policyvers:", sv)
               for p in [
+                  "/tmp/rd_unpack/default.prop",
+                  "/tmp/rd_unpack/prop.default",
+                  "/tmp/rd_unpack/sepolicy_version",
+                  "/tmp/rd_unpack/oem/process_authenticator/pa_config",
                   "/tmp/rd_unpack/init.rc",
                   "/tmp/rd_unpack/init.recovery.qcom.rc",
                   "/tmp/rd_unpack/etc/recovery.fstab",
                   "/tmp/rd_unpack/system/etc/recovery.fstab",
               ]:
                   if os.path.exists(p):
-                      print(f"=== {p} ===")
+                      print("=== " + p + " ===")
                       with open(p, "r", errors="ignore") as pf:
                           print(pf.read()[:6000])
 
@@ -122,8 +126,26 @@ jobs:
                       m_name = marker.rstrip(b"\x00").decode("utf-8", "ignore")
                       print("kernel_has_" + m_name + ":", k_raw.count(marker))
                   print("hexpatch_rkp_matches:", k_raw.count(bytes.fromhex("49010054011440B93FA00F71E9000054010840B93FA00F7189000054001840B91FA00F7188010054")))
-                  print("hexpatch_defex_matches:", k_raw.count(bytes.fromhex("821B8012")))
+                  defex_pat = bytes.fromhex("821B8012")
+                  print("hexpatch_defex_matches:", k_raw.count(defex_pat))
+                  dpos = k_raw.find(defex_pat)
+                  while dpos != -1:
+                      print("defex_821B8012_at:", hex(dpos), "context_hex:", k_raw[max(0, dpos - 16):dpos + 20].hex())
+                      dpos = k_raw.find(defex_pat, dpos + 1)
                   print("hexpatch_proca_matches:", k_raw.count(bytes.fromhex("70726F63615F636F6E66696700")))
+                  all_strs = re.findall(b"[ -~]{6,100}", k_raw)
+                  for kw in [b"always_enforce", b"enforcing", b"defex", b"pa_config", b"proca", b"rkp", b"uh_call"]:
+                      hits = []
+                      for s in all_strs:
+                          if kw in s.lower():
+                              txt = s.decode("ascii", "ignore")
+                              if txt not in hits:
+                                  hits.append(txt)
+                              if len(hits) >= 20:
+                                  break
+                      print("=== k_raw strings:", kw.decode("ascii"), "===")
+                      for h in hits:
+                          print(" ", h)
                   ik_start = k_raw.find(b"IKCFG_ST")
                   ik_end = k_raw.find(b"IKCFG_ED")
                   if ik_start != -1 and ik_end != -1:
@@ -377,8 +399,14 @@ jobs:
                   with open("/tmp/final_rd.cpio", "wb") as cf:
                       cf.write(gzip.decompress(rbytes))
                   subprocess.run("cd /tmp/final_rd && cpio -idmu < /tmp/final_rd.cpio 2>/dev/null || true", shell=True)
-                  for chk in ["init", "init.rc", "init.recovery.qcom.rc", "sepolicy", "system/etc/recovery.fstab", "system/etc/twrp.flags"]:
-                      print("built_has_" + chk + ":", os.path.exists(os.path.join("/tmp/final_rd", chk)))
+                  for chk in ["init", "system/bin/init", "init.rc", "system/etc/init/hw/init.rc", "init.recovery.qcom.rc", "system/bin/recovery", "sbin/recovery", "sepolicy", "system/etc/recovery.fstab", "system/etc/twrp.flags"]:
+                      fp = os.path.join("/tmp/final_rd", chk)
+                      info = os.path.lexists(fp)
+                      if os.path.islink(fp):
+                          info = "symlink->" + os.readlink(fp)
+                      print("built_has_" + chk + ":", info)
+                  print("=== Built Ramdisk Top Files (no res/images) ===")
+                  subprocess.run("find /tmp/final_rd -maxdepth 3 | grep -v '/res/images/' | sort | head -n 120", shell=True)
                   sep = "/tmp/final_rd/sepolicy"
                   if os.path.exists(sep):
                       with open(sep, "rb") as sf:
