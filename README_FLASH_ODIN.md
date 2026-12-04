@@ -19,7 +19,7 @@ unzip -o "$(ls -t ~/storage/downloads/twrp-tree-*.zip | head -n 1)" -d ~/twrp-bu
 1. Vào tab **Actions** trên repo GitHub -> chọn **Build TWRP for SM-G887N (a8sqlte)** -> bấm **Run workflow**.
 2. Sau khoảng 25–40 phút, tải artifact `TWRP-SM-G887N-a8sqlte-twrp-11` chứa:
    - `recovery.img`
-   - `twrp-sm-g887n-a8sqlte.tar` (đã đóng gói sẵn recovery.img + vbmeta.img tắt AVB)
+   - `twrp-sm-g887n-a8sqlte.tar` (đã đóng gói sẵn recovery.img)
 
 ## 4. Flash qua Odin trên Windows
 1. Đưa máy vào **Download Mode**: tắt nguồn, giữ **Volume Up + Volume Down** đồng thời cắm cáp USB vào PC, bấm Volume Up để xác nhận.

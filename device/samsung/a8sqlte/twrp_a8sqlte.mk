@@ -19,5 +19,4 @@ PRODUCT_GMS_CLIENTID_BASE := android-samsung-ss
 # Use stock-like properties for decryption compatibility
 PRODUCT_PROPERTY_OVERRIDES += \
     ro.hardware.keystore=sdm710 \
-    ro.hardware.gatekeeper=sdm710 \
-    ro.crypto.volume.filenames_mode=aes-256-cts
+    ro.hardware.gatekeeper=sdm710
