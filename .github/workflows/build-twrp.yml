@@ -1,0 +1,201 @@
+name: Build TWRP for SM-G887N (a8sqlte)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stock_recovery_url:
+        description: 'Direct URL to stock recovery.img (leave empty if stock/recovery.img is committed)'
+        required: false
+        default: ''
+
+jobs:
+  build-twrp:
+    name: Compile TWRP (twrp-11)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Device Tree Repository
+        uses: actions/checkout@v4
+
+      - name: Free Runner Disk Space (Ubuntu)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: Install Android Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 wget
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+
+      - name: Sync TWRP Minimal Manifest (twrp-11)
+        run: |
+          mkdir -p ~/twrp
+          cd ~/twrp
+          git config --global user.name "TWRP Builder"
+          git config --global user.email "builder@example.com"
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-11
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: Copy Device Tree into TWRP Source
+        run: |
+          mkdir -p ~/twrp/device/samsung/a8sqlte
+          cp -r ${{ github.workspace }}/device/samsung/a8sqlte/* ~/twrp/device/samsung/a8sqlte/
+
+      - name: Prepare Stock Kernel & DTB from recovery.img
+        env:
+          STOCK_URL: ${{ github.event.inputs.stock_recovery_url }}
+        run: |
+          mkdir -p ~/twrp/device/samsung/a8sqlte/prebuilt
+          if [ -n "$STOCK_URL" ]; then
+            curl -L "$STOCK_URL" -o stock_recovery.img
+          elif [ -f "${{ github.workspace }}/stock/recovery.img" ]; then
+            cp "${{ github.workspace }}/stock/recovery.img" stock_recovery.img
+          else
+            echo "::error::Missing stock/recovery.img or stock_recovery_url input."
+            exit 1
+          fi
+          mkdir -p /tmp/unpacked
+          if [ -f ~/twrp/system/tools/mkbootimg/unpack_bootimg.py ]; then
+            python3 ~/twrp/system/tools/mkbootimg/unpack_bootimg.py --boot_img stock_recovery.img --out /tmp/unpacked || true
+          fi
+          if [ ! -f /tmp/unpacked/kernel ]; then
+            wget -q https://raw.githubusercontent.com/osm0sis/mkbootimg/master/unpackbootimg.py -O /tmp/unpackbootimg.py || true
+            python3 /tmp/unpackbootimg.py -i stock_recovery.img -o /tmp/unpacked || true
+          fi
+          for k in /tmp/unpacked/kernel /tmp/unpacked/stock_recovery.img-kernel; do
+            if [ -f "$k" ]; then cp "$k" ~/twrp/device/samsung/a8sqlte/prebuilt/Image.gz-dtb; break; fi
+          done
+          for d in /tmp/unpacked/recovery_dtbo /tmp/unpacked/dtbo /tmp/unpacked/stock_recovery.img-dtbo; do
+            if [ -f "$d" ]; then cp "$d" ~/twrp/device/samsung/a8sqlte/prebuilt/dtbo.img; break; fi
+          done
+          for b in /tmp/unpacked/dtb /tmp/unpacked/stock_recovery.img-dtb; do
+            if [ -f "$b" ]; then cp "$b" ~/twrp/device/samsung/a8sqlte/prebuilt/dtb.img; break; fi
+          done
+          for s in /tmp/unpacked/second /tmp/unpacked/stock_recovery.img-second; do
+            if [ -f "$s" ] && [ -s "$s" ]; then cp "$s" ~/twrp/device/samsung/a8sqlte/prebuilt/second.img; break; fi
+          done
+          BOARD_CFG=~/twrp/device/samsung/a8sqlte/BoardConfig.mk
+          if [ ! -f ~/twrp/device/samsung/a8sqlte/prebuilt/dtbo.img ]; then
+            sed -i '/BOARD_PREBUILT_DTBOIMAGE/d;/BOARD_INCLUDE_RECOVERY_DTBO/d' "$BOARD_CFG"
+          fi
+          if [ ! -f ~/twrp/device/samsung/a8sqlte/prebuilt/dtb.img ]; then
+            sed -i '/TARGET_PREBUILT_DTB/d' "$BOARD_CFG"
+          fi
+          python3 - << 'PYEOF'
+import os, re, struct
+
+stock_path = "stock_recovery.img"
+board_cfg_path = os.path.expanduser("~/twrp/device/samsung/a8sqlte/BoardConfig.mk")
+prebuilt_dir = os.path.expanduser("~/twrp/device/samsung/a8sqlte/prebuilt")
+
+with open(stock_path, "rb") as f:
+    data = f.read()
+
+if data[:8] != b"ANDROID!":
+    raise SystemExit("Invalid ANDROID! boot header in stock_recovery.img")
+
+k_size, k_addr, r_size, r_addr, s_size, s_addr, tags_addr, page_size, hdr_ver, os_val = struct.unpack("<10I", data[8:48])
+cmdline_main = data[64:576].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+cmdline_extra = data[608:1632].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+full_cmdline = " ".join(x for x in [cmdline_main, cmdline_extra] if x)
+if "androidboot.selinux=" not in full_cmdline:
+    full_cmdline = (full_cmdline + " androidboot.selinux=permissive").strip()
+else:
+    full_cmdline = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", full_cmdline)
+
+os_v = os_val >> 11
+os_ver_str = f"{(os_v >> 14) & 0x7f}.{(os_v >> 7) & 0x7f}.{os_v & 0x7f}"
+patch_v = os_val & 0x7ff
+patch_str = f"{2000 + (patch_v >> 4):04d}-{patch_v & 0xf:02d}"
+
+dtb_addr = None
+if hdr_ver >= 2 and len(data) >= 1660:
+    _, dtb_addr = struct.unpack("<IQ", data[1648:1660])
+
+if b"SEANDROIDENFORCE" in data[-256:]:
+    with open("/tmp/has_seandroidenforce", "w") as sf:
+        sf.write("1")
+
+mk_args = [
+    f"--kernel_offset 0x{k_addr:08x}",
+    f"--ramdisk_offset 0x{r_addr:08x}",
+    f"--second_offset 0x{s_addr:08x}",
+    f"--tags_offset 0x{tags_addr:08x}",
+    f"--header_version {hdr_ver}",
+]
+if os_val > 0:
+    mk_args.append(f"--os_version {os_ver_str}")
+    mk_args.append(f"--os_patch_level {patch_str}")
+if os.path.exists(os.path.join(prebuilt_dir, "dtb.img")) and hdr_ver >= 2:
+    mk_args.append("--dtb $(DEVICE_PATH)/prebuilt/dtb.img")
+    if dtb_addr is not None:
+        mk_args.append(f"--dtb_offset 0x{dtb_addr:08x}")
+if os.path.exists(os.path.join(prebuilt_dir, "second.img")):
+    mk_args.append("--second $(DEVICE_PATH)/prebuilt/second.img")
+
+print("=== Extracted Stock Boot Header ===")
+print("page_size:", page_size, "header_version:", hdr_ver)
+print("os_version:", os_ver_str, "os_patch_level:", patch_str)
+print("cmdline:", full_cmdline)
+print("mkbootimg_args:", " ".join(mk_args))
+
+with open(board_cfg_path, "r") as f:
+    cfg = f.read()
+
+cfg = re.sub(r"^BOARD_KERNEL_PAGESIZE := .*$", f"BOARD_KERNEL_PAGESIZE := {page_size}", cfg, flags=re.M)
+cfg = re.sub(r"^BOARD_KERNEL_BASE := .*$", "BOARD_KERNEL_BASE := 0x00000000", cfg, flags=re.M)
+cfg = re.sub(r"^BOARD_KERNEL_CMDLINE := .*$", f"BOARD_KERNEL_CMDLINE := {full_cmdline}", cfg, flags=re.M)
+cfg = re.sub(r"^BOARD_MKBOOTIMG_ARGS := .*$", "BOARD_MKBOOTIMG_ARGS := " + " ".join(mk_args), cfg, flags=re.M)
+
+with open(board_cfg_path, "w") as f:
+    f.write(cfg)
+PYEOF
+          ls -lh ~/twrp/device/samsung/a8sqlte/prebuilt/
+
+      - name: Compile recoveryimage
+        run: |
+          cd ~/twrp
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch twrp_a8sqlte-eng
+          mka recoveryimage -j$(nproc --all)
+
+      - name: Generate Disabled vbmeta.img (AVB 2.0 Bypass)
+        run: |
+          mkdir -p ~/out_artifacts
+          if [ -f ~/twrp/out/target/product/a8sqlte/vbmeta.img ]; then
+            cp ~/twrp/out/target/product/a8sqlte/vbmeta.img ~/out_artifacts/vbmeta.img
+          elif [ -x ~/twrp/out/host/linux-x86/bin/avbtool ]; then
+            ~/twrp/out/host/linux-x86/bin/avbtool make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
+          elif [ -x ~/twrp/prebuilts/python/linux-x86/2.7.5/bin/python ] && [ -f ~/twrp/external/avb/avbtool.py ]; then
+            ~/twrp/prebuilts/python/linux-x86/2.7.5/bin/python ~/twrp/external/avb/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
+          elif command -v python2 >/dev/null 2>&1 && [ -f ~/twrp/external/avb/avbtool.py ]; then
+            python2 ~/twrp/external/avb/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
+          else
+            git clone --depth=1 https://android.googlesource.com/platform/external/avb /tmp/avb_py3
+            python3 /tmp/avb_py3/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
+          fi
+
+      - name: Package Odin Flashable .tar Archive
+        run: |
+          mkdir -p ~/out_artifacts
+          cp ~/twrp/out/target/product/a8sqlte/recovery.img ~/out_artifacts/recovery.img
+          if [ -f /tmp/has_seandroidenforce ]; then
+            printf 'SEANDROIDENFORCE' >> ~/out_artifacts/recovery.img
+          fi
+          cd ~/out_artifacts
+          if [ -f vbmeta.img ]; then
+            tar -H ustar -cvf twrp-sm-g887n-a8sqlte.tar recovery.img vbmeta.img
+          else
+            tar -H ustar -cvf twrp-sm-g887n-a8sqlte.tar recovery.img
+          fi
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Upload TWRP Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TWRP-SM-G887N-a8sqlte-twrp-11
+          path: ~/out_artifacts/*
+          retention-days: 30
