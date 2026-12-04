@@ -315,6 +315,7 @@ jobs:
           if [ -f /tmp/has_seandroidenforce ]; then
             printf 'SEANDROIDENFORCE' >> ~/out_artifacts/recovery.img
           fi
+          python3 -c 'import os; d=open(os.path.expanduser("~/out_artifacts/recovery.img"),"rb").read(); print("final_size:", len(d), "ends_with_SEANDROIDENFORCE:", d.endswith(b"SEANDROIDENFORCE"))' || true
           python3 ~/twrp/system/tools/mkbootimg/unpack_bootimg.py --boot_img ~/out_artifacts/recovery.img --out /tmp/final_verify || true
           ls -lh ~/out_artifacts/recovery.img
           cd ~/out_artifacts
