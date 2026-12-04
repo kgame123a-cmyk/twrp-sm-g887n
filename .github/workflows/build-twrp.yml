@@ -91,29 +91,35 @@ jobs:
 
           if os.path.exists("/tmp/rd.cpio"):
               subprocess.run("cd /tmp/rd_unpack && cpio -idmu < /tmp/rd.cpio 2>/dev/null || true", shell=True)
-              print("=== Ramdisk Top Files ===")
-              subprocess.run("find /tmp/rd_unpack -maxdepth 3 | sort", shell=True)
+              print("=== Ramdisk Top Files (no res/images) ===")
+              subprocess.run("find /tmp/rd_unpack -maxdepth 3 | grep -v '/res/images/' | sort", shell=True)
+              sep_path = "/tmp/rd_unpack/sepolicy"
+              if os.path.exists(sep_path):
+                  with open(sep_path, "rb") as sf:
+                      shdr = sf.read(24)
+                  if len(shdr) >= 20 and struct.unpack("<I", shdr[:4])[0] == 0xf97cff8c:
+                      sl = struct.unpack("<I", shdr[4:8])[0]
+                      sv = struct.unpack("<I", shdr[8 + sl:12 + sl])[0]
+                      print("stock_sepolicy_policyvers:", sv)
               for p in [
-                  "/tmp/rd_unpack/default.prop",
-                  "/tmp/rd_unpack/prop.default",
-                  "/tmp/rd_unpack/system/etc/prop.default",
+                  "/tmp/rd_unpack/init.rc",
+                  "/tmp/rd_unpack/init.recovery.qcom.rc",
                   "/tmp/rd_unpack/etc/recovery.fstab",
                   "/tmp/rd_unpack/system/etc/recovery.fstab",
-                  "/tmp/rd_unpack/fstab.qcom",
-                  "/tmp/rd_unpack/vendor/etc/fstab.qcom",
               ]:
                   if os.path.exists(p):
                       print(f"=== {p} ===")
                       with open(p, "r", errors="ignore") as pf:
-                          print(pf.read()[:4000])
-              print("=== Init RC Highlights ===")
-              subprocess.run("grep -rnE 'backlight|brightness|qseecomd|keymaster|mount_all|fstab|selinux|permissive|service ' /tmp/rd_unpack/*.rc /tmp/rd_unpack/init*.rc /tmp/rd_unpack/system/etc/init/*.rc 2>/dev/null | head -n 80 || true", shell=True)
+                          print(pf.read()[:6000])
 
           idx = kernel_bytes.find(b"\x1f\x8b\x08")
           if idx != -1:
               try:
-                  k_raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(kernel_bytes[idx:])
-                  print("Decompressed kernel size:", len(k_raw))
+                  decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                  k_raw = decomp.decompress(kernel_bytes[idx:])
+                  print("Decompressed kernel size:", len(k_raw), "trailing_dtb_bytes:", len(decomp.unused_data))
+                  for marker in [b"proca_config\x00", b"pa_config", b"five", b"rkp_", b"uh_call", b"defex", b"skip_initramfs", b"always_enforce", b"selinux"]:
+                      print(f"kernel_has_{marker.rstrip(b'\\x00').decode('utf-8','ignore')}:", k_raw.count(marker))
                   ik_start = k_raw.find(b"IKCFG_ST")
                   ik_end = k_raw.find(b"IKCFG_ED")
                   if ik_start != -1 and ik_end != -1:
@@ -122,13 +128,6 @@ jobs:
                       for line in cfg_txt.splitlines():
                           if any(k in line for k in ["CONFIG_RD_", "CONFIG_SECURITY_SELINUX", "CONFIG_DEFEX", "CONFIG_TIMA", "CONFIG_PROCA", "CONFIG_FIVE", "CONFIG_UH", "CONFIG_KNOX", "CONFIG_DM_VERITY", "CONFIG_ANDROID_PARANOID"]):
                               print(line)
-                  else:
-                      print("IKCFG not embedded; kernel banner:")
-                      for line in k_raw[:4096].splitlines():
-                          pass
-                      import re as _re
-                      for m in _re.findall(rb"Linux version [^\x00]+", k_raw)[:3]:
-                          print(" ", m.decode("utf-8", "ignore"))
               except Exception as e:
                   print("Kernel decompress info:", e)
           INSPECT_EOF
