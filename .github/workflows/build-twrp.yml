@@ -180,7 +180,7 @@ jobs:
           cd ~/twrp
           git config --global user.name "TWRP Builder"
           git config --global user.email "builder@example.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b twrp-10.0
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-10.0
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: Copy Device Tree into TWRP Source
@@ -328,7 +328,7 @@ jobs:
           cd ~/twrp
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
-          lunch omni_a8sqlte-eng
+          lunch twrp_a8sqlte-eng
           mka recoveryimage -j$(nproc --all)
 
 
