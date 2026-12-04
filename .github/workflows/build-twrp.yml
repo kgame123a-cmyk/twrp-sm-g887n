@@ -84,74 +84,77 @@ jobs:
             sed -i '/TARGET_PREBUILT_DTB/d' "$BOARD_CFG"
           fi
           python3 - << 'PYEOF'
-import os, re, struct
+          import os, re, struct
 
-stock_path = "stock_recovery.img"
-board_cfg_path = os.path.expanduser("~/twrp/device/samsung/a8sqlte/BoardConfig.mk")
-prebuilt_dir = os.path.expanduser("~/twrp/device/samsung/a8sqlte/prebuilt")
+          stock_path = "stock_recovery.img"
+          board_cfg_path = os.path.expanduser("~/twrp/device/samsung/a8sqlte/BoardConfig.mk")
+          prebuilt_dir = os.path.expanduser("~/twrp/device/samsung/a8sqlte/prebuilt")
 
-with open(stock_path, "rb") as f:
-    data = f.read()
+          with open(stock_path, "rb") as f:
+              data = f.read()
 
-if data[:8] != b"ANDROID!":
-    raise SystemExit("Invalid ANDROID! boot header in stock_recovery.img")
+          if data[:8] != b"ANDROID!":
+              raise SystemExit("Invalid ANDROID! boot header in stock_recovery.img")
 
-k_size, k_addr, r_size, r_addr, s_size, s_addr, tags_addr, page_size, hdr_ver, os_val = struct.unpack("<10I", data[8:48])
-cmdline_main = data[64:576].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
-cmdline_extra = data[608:1632].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
-full_cmdline = " ".join(x for x in [cmdline_main, cmdline_extra] if x)
-if "androidboot.selinux=" not in full_cmdline:
-    full_cmdline = (full_cmdline + " androidboot.selinux=permissive").strip()
-else:
-    full_cmdline = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", full_cmdline)
+          k_size, k_addr, r_size, r_addr, s_size, s_addr, tags_addr, page_size, hdr_ver, os_val = struct.unpack("<10I", data[8:48])
+          prod_name = data[48:64].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+          cmdline_main = data[64:576].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+          cmdline_extra = data[608:1632].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+          full_cmdline = " ".join(x for x in [cmdline_main, cmdline_extra] if x)
+          if "androidboot.selinux=" not in full_cmdline:
+              full_cmdline = (full_cmdline + " androidboot.selinux=permissive").strip()
+          else:
+              full_cmdline = re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=permissive", full_cmdline)
 
-os_v = os_val >> 11
-os_ver_str = f"{(os_v >> 14) & 0x7f}.{(os_v >> 7) & 0x7f}.{os_v & 0x7f}"
-patch_v = os_val & 0x7ff
-patch_str = f"{2000 + (patch_v >> 4):04d}-{patch_v & 0xf:02d}"
+          os_v = os_val >> 11
+          os_ver_str = f"{(os_v >> 14) & 0x7f}.{(os_v >> 7) & 0x7f}.{os_v & 0x7f}"
+          patch_v = os_val & 0x7ff
+          patch_str = f"{2000 + (patch_v >> 4):04d}-{patch_v & 0xf:02d}"
 
-dtb_addr = None
-if hdr_ver >= 2 and len(data) >= 1660:
-    _, dtb_addr = struct.unpack("<IQ", data[1648:1660])
+          dtb_addr = None
+          if hdr_ver >= 2 and len(data) >= 1660:
+              _, dtb_addr = struct.unpack("<IQ", data[1648:1660])
 
-if b"SEANDROIDENFORCE" in data[-256:]:
-    with open("/tmp/has_seandroidenforce", "w") as sf:
-        sf.write("1")
+          if b"SEANDROIDENFORCE" in data[-256:]:
+              with open("/tmp/has_seandroidenforce", "w") as sf:
+                  sf.write("1")
 
-mk_args = [
-    f"--kernel_offset 0x{k_addr:08x}",
-    f"--ramdisk_offset 0x{r_addr:08x}",
-    f"--second_offset 0x{s_addr:08x}",
-    f"--tags_offset 0x{tags_addr:08x}",
-    f"--header_version {hdr_ver}",
-]
-if os_val > 0:
-    mk_args.append(f"--os_version {os_ver_str}")
-    mk_args.append(f"--os_patch_level {patch_str}")
-if os.path.exists(os.path.join(prebuilt_dir, "dtb.img")) and hdr_ver >= 2:
-    mk_args.append("--dtb $(DEVICE_PATH)/prebuilt/dtb.img")
-    if dtb_addr is not None:
-        mk_args.append(f"--dtb_offset 0x{dtb_addr:08x}")
-if os.path.exists(os.path.join(prebuilt_dir, "second.img")):
-    mk_args.append("--second $(DEVICE_PATH)/prebuilt/second.img")
+          mk_args = [
+              f"--kernel_offset 0x{k_addr:08x}",
+              f"--ramdisk_offset 0x{r_addr:08x}",
+              f"--second_offset 0x{s_addr:08x}",
+              f"--tags_offset 0x{tags_addr:08x}",
+              f"--header_version {hdr_ver}",
+          ]
+          if prod_name:
+              mk_args.append(f"--board {prod_name}")
+          if os_val > 0:
+              mk_args.append(f"--os_version {os_ver_str}")
+              mk_args.append(f"--os_patch_level {patch_str}")
+          if os.path.exists(os.path.join(prebuilt_dir, "dtb.img")) and hdr_ver >= 2:
+              mk_args.append("--dtb $(DEVICE_PATH)/prebuilt/dtb.img")
+              if dtb_addr is not None:
+                  mk_args.append(f"--dtb_offset 0x{dtb_addr:08x}")
+          if os.path.exists(os.path.join(prebuilt_dir, "second.img")):
+              mk_args.append("--second $(DEVICE_PATH)/prebuilt/second.img")
 
-print("=== Extracted Stock Boot Header ===")
-print("page_size:", page_size, "header_version:", hdr_ver)
-print("os_version:", os_ver_str, "os_patch_level:", patch_str)
-print("cmdline:", full_cmdline)
-print("mkbootimg_args:", " ".join(mk_args))
+          print("=== Extracted Stock Boot Header ===")
+          print("page_size:", page_size, "header_version:", hdr_ver, "board:", prod_name)
+          print("os_version:", os_ver_str, "os_patch_level:", patch_str)
+          print("cmdline:", full_cmdline)
+          print("mkbootimg_args:", " ".join(mk_args))
 
-with open(board_cfg_path, "r") as f:
-    cfg = f.read()
+          with open(board_cfg_path, "r") as f:
+              cfg = f.read()
 
-cfg = re.sub(r"^BOARD_KERNEL_PAGESIZE := .*$", f"BOARD_KERNEL_PAGESIZE := {page_size}", cfg, flags=re.M)
-cfg = re.sub(r"^BOARD_KERNEL_BASE := .*$", "BOARD_KERNEL_BASE := 0x00000000", cfg, flags=re.M)
-cfg = re.sub(r"^BOARD_KERNEL_CMDLINE := .*$", f"BOARD_KERNEL_CMDLINE := {full_cmdline}", cfg, flags=re.M)
-cfg = re.sub(r"^BOARD_MKBOOTIMG_ARGS := .*$", "BOARD_MKBOOTIMG_ARGS := " + " ".join(mk_args), cfg, flags=re.M)
+          cfg = re.sub(r"^BOARD_KERNEL_PAGESIZE := .*$", f"BOARD_KERNEL_PAGESIZE := {page_size}", cfg, flags=re.M)
+          cfg = re.sub(r"^BOARD_KERNEL_BASE := .*$", "BOARD_KERNEL_BASE := 0x00000000", cfg, flags=re.M)
+          cfg = re.sub(r"^BOARD_KERNEL_CMDLINE := .*$", f"BOARD_KERNEL_CMDLINE := {full_cmdline}", cfg, flags=re.M)
+          cfg = re.sub(r"^BOARD_MKBOOTIMG_ARGS := .*$", "BOARD_MKBOOTIMG_ARGS := " + " ".join(mk_args), cfg, flags=re.M)
 
-with open(board_cfg_path, "w") as f:
-    f.write(cfg)
-PYEOF
+          with open(board_cfg_path, "w") as f:
+              f.write(cfg)
+          PYEOF
           ls -lh ~/twrp/device/samsung/a8sqlte/prebuilt/
 
       - name: Compile recoveryimage
