@@ -3,6 +3,14 @@ name: Build TWRP for SM-G887N (a8sqlte)
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'build (35m) or inspect_only (15s fast diagnostics on stock recovery.img)'
+        required: false
+        default: 'build'
+        type: choice
+        options:
+          - build
+          - inspect_only
       stock_recovery_url:
         description: 'Direct URL to stock recovery.img (leave empty if stock/recovery.img is committed)'
         required: false
@@ -16,13 +24,124 @@ jobs:
       - name: Checkout Device Tree Repository
         uses: actions/checkout@v4
 
+      - name: Inspect Stock recovery.img (Fast Diagnostics)
+        env:
+          STOCK_URL: ${{ github.event.inputs.stock_recovery_url }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lz4 cpio >/dev/null
+          if [ -n "$STOCK_URL" ]; then
+            curl -L "$STOCK_URL" -o /tmp/stock_inspect.img
+          elif [ -f "${{ github.workspace }}/stock/recovery.img" ]; then
+            cp "${{ github.workspace }}/stock/recovery.img" /tmp/stock_inspect.img
+          else
+            echo "::error::Missing stock/recovery.img or stock_recovery_url input."
+            exit 1
+          fi
+          python3 - << 'INSPECT_EOF'
+          import gzip, os, struct, subprocess, zlib
+
+          with open("/tmp/stock_inspect.img", "rb") as f:
+              data = f.read()
+
+          print("Total file size:", len(data), "bytes")
+          if data[:8] != b"ANDROID!":
+              raise SystemExit("Not an ANDROID! boot image; first 32 bytes: " + data[:32].hex())
+
+          k_size, k_addr, r_size, r_addr, s_size, s_addr, tags_addr, page_size, hdr_ver, os_val = struct.unpack("<10I", data[8:48])
+          def align(sz):
+              return ((sz + page_size - 1) // page_size) * page_size
+
+          k_off = page_size
+          r_off = k_off + align(k_size)
+          s_off = r_off + align(r_size)
+          end_off = s_off + align(s_size)
+          if hdr_ver >= 1 and len(data) >= 1648:
+              dtbo_size, _ = struct.unpack("<IQ", data[1632:1644])
+              end_off += align(dtbo_size)
+          if hdr_ver >= 2 and len(data) >= 1660:
+              dtb_size, _ = struct.unpack("<IQ", data[1648:1660])
+              end_off += align(dtb_size)
+
+          kernel_bytes = data[k_off:k_off + k_size]
+          ramdisk_bytes = data[r_off:r_off + r_size]
+          trailer = data[end_off:]
+
+          print(f"header_version={hdr_ver}, page_size={page_size}, k_size={k_size}, r_size={r_size}, content_end={end_off}, trailer_len={len(trailer)}")
+          print("trailer_ascii_strings:", [t.decode() for t in [b"SEANDROIDENFORCE", b"AVB0", b"SignerVer02", b"SignerVer03"] if t in trailer or t in data[-4096:]])
+          print("trailer_head_hex:", trailer[:64].hex())
+          print("trailer_tail_hex:", trailer[-64:].hex() if len(trailer) > 64 else "")
+          print("ramdisk_first_16_hex:", ramdisk_bytes[:16].hex())
+
+          with open("/tmp/inspect_kernel", "wb") as kf:
+              kf.write(kernel_bytes)
+          with open("/tmp/inspect_ramdisk", "wb") as rf:
+              rf.write(ramdisk_bytes)
+
+          os.makedirs("/tmp/rd_unpack", exist_ok=True)
+          fmt = "unknown"
+          if ramdisk_bytes[:2] == b"\x1f\x8b":
+              fmt = "gzip"
+              raw_cpio = gzip.decompress(ramdisk_bytes)
+              with open("/tmp/rd.cpio", "wb") as cf:
+                  cf.write(raw_cpio)
+          elif ramdisk_bytes[:4] in (b"\x02\x21\x4c\x18", b"\x03\x21\x4c\x18", b"\x04\x22\x4d\x18"):
+              fmt = "lz4"
+              subprocess.run(["lz4", "-d", "-f", "/tmp/inspect_ramdisk", "/tmp/rd.cpio"], check=False)
+          print("detected_ramdisk_format:", fmt)
+
+          if os.path.exists("/tmp/rd.cpio"):
+              subprocess.run("cd /tmp/rd_unpack && cpio -idmu < /tmp/rd.cpio 2>/dev/null || true", shell=True)
+              print("=== Ramdisk Top Files ===")
+              subprocess.run("find /tmp/rd_unpack -maxdepth 3 | sort", shell=True)
+              for p in [
+                  "/tmp/rd_unpack/default.prop",
+                  "/tmp/rd_unpack/prop.default",
+                  "/tmp/rd_unpack/system/etc/prop.default",
+                  "/tmp/rd_unpack/etc/recovery.fstab",
+                  "/tmp/rd_unpack/system/etc/recovery.fstab",
+                  "/tmp/rd_unpack/fstab.qcom",
+                  "/tmp/rd_unpack/vendor/etc/fstab.qcom",
+              ]:
+                  if os.path.exists(p):
+                      print(f"=== {p} ===")
+                      with open(p, "r", errors="ignore") as pf:
+                          print(pf.read()[:4000])
+              print("=== Init RC Highlights ===")
+              subprocess.run("grep -rnE 'backlight|brightness|qseecomd|keymaster|mount_all|fstab|selinux|permissive|service ' /tmp/rd_unpack/*.rc /tmp/rd_unpack/init*.rc /tmp/rd_unpack/system/etc/init/*.rc 2>/dev/null | head -n 80 || true", shell=True)
+
+          idx = kernel_bytes.find(b"\x1f\x8b\x08")
+          if idx != -1:
+              try:
+                  k_raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(kernel_bytes[idx:])
+                  print("Decompressed kernel size:", len(k_raw))
+                  ik_start = k_raw.find(b"IKCFG_ST")
+                  ik_end = k_raw.find(b"IKCFG_ED")
+                  if ik_start != -1 and ik_end != -1:
+                      cfg_txt = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k_raw[ik_start + 8:ik_end]).decode("utf-8", "ignore")
+                      print("=== Kernel IKCONFIG Security/RD Flags ===")
+                      for line in cfg_txt.splitlines():
+                          if any(k in line for k in ["CONFIG_RD_", "CONFIG_SECURITY_SELINUX", "CONFIG_DEFEX", "CONFIG_TIMA", "CONFIG_PROCA", "CONFIG_FIVE", "CONFIG_UH", "CONFIG_KNOX", "CONFIG_DM_VERITY", "CONFIG_ANDROID_PARANOID"]):
+                              print(line)
+                  else:
+                      print("IKCFG not embedded; kernel banner:")
+                      for line in k_raw[:4096].splitlines():
+                          pass
+                      import re as _re
+                      for m in _re.findall(rb"Linux version [^\x00]+", k_raw)[:3]:
+                          print(" ", m.decode("utf-8", "ignore"))
+              except Exception as e:
+                  print("Kernel decompress info:", e)
+          INSPECT_EOF
+
       - name: Free Runner Disk Space (Ubuntu)
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
           df -h
 
       - name: Install Android Build Dependencies
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 wget
@@ -30,6 +149,7 @@ jobs:
           sudo chmod a+x /usr/local/bin/repo
 
       - name: Sync TWRP Minimal Manifest (twrp-11)
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           mkdir -p ~/twrp
           cd ~/twrp
@@ -39,11 +159,13 @@ jobs:
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: Copy Device Tree into TWRP Source
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           mkdir -p ~/twrp/device/samsung/a8sqlte
           cp -r ${{ github.workspace }}/device/samsung/a8sqlte/* ~/twrp/device/samsung/a8sqlte/
 
       - name: Prepare Stock Kernel & DTB from recovery.img
+        if: github.event.inputs.mode != 'inspect_only'
         env:
           STOCK_URL: ${{ github.event.inputs.stock_recovery_url }}
         run: |
@@ -115,9 +237,24 @@ jobs:
           if hdr_ver >= 2 and len(data) >= 1660:
               _, dtb_addr = struct.unpack("<IQ", data[1648:1660])
 
-          if b"SEANDROIDENFORCE" in data[-256:]:
+          if b"SEANDROIDENFORCE" in data[-4096:]:
               with open("/tmp/has_seandroidenforce", "w") as sf:
                   sf.write("1")
+
+          ramdisk_magic = "unknown"
+          for r_path in ["/tmp/unpacked/ramdisk", "/tmp/unpacked/stock_recovery.img-ramdisk"]:
+              if os.path.exists(r_path):
+                  with open(r_path, "rb") as rf:
+                      hdr = rf.read(4)
+                  if hdr[:2] == b"\x1f\x8b":
+                      ramdisk_magic = "gzip"
+                  elif hdr[:4] in (b"\x02\x21\x4c\x18", b"\x03\x21\x4c\x18", b"\x04\x22\x4d\x18"):
+                      ramdisk_magic = "lz4"
+                  else:
+                      ramdisk_magic = hdr.hex()
+                  break
+
+          tail_tags = [t for t in [b"SEANDROIDENFORCE", b"AVB0", b"SignerVer02", b"SignerVer03"] if t in data[-4096:]]
 
           mk_args = [
               f"--kernel_offset 0x{k_addr:08x}",
@@ -141,6 +278,7 @@ jobs:
           print("=== Extracted Stock Boot Header ===")
           print("page_size:", page_size, "header_version:", hdr_ver, "board:", prod_name)
           print("os_version:", os_ver_str, "os_patch_level:", patch_str)
+          print("ramdisk_magic:", ramdisk_magic, "tail_tags:", [t.decode() for t in tail_tags])
           print("cmdline:", full_cmdline)
           print("mkbootimg_args:", " ".join(mk_args))
 
@@ -151,6 +289,8 @@ jobs:
           cfg = re.sub(r"^BOARD_KERNEL_BASE := .*$", "BOARD_KERNEL_BASE := 0x00000000", cfg, flags=re.M)
           cfg = re.sub(r"^BOARD_KERNEL_CMDLINE := .*$", f"BOARD_KERNEL_CMDLINE := {full_cmdline}", cfg, flags=re.M)
           cfg = re.sub(r"^BOARD_MKBOOTIMG_ARGS := .*$", "BOARD_MKBOOTIMG_ARGS := " + " ".join(mk_args), cfg, flags=re.M)
+          if ramdisk_magic == "lz4" and "BOARD_RAMDISK_USE_LZ4" not in cfg:
+              cfg += "\nBOARD_RAMDISK_USE_LZ4 := true\n"
 
           with open(board_cfg_path, "w") as f:
               f.write(cfg)
@@ -158,6 +298,7 @@ jobs:
           ls -lh ~/twrp/device/samsung/a8sqlte/prebuilt/
 
       - name: Compile recoveryimage
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           cd ~/twrp
           source build/envsetup.sh
@@ -165,29 +306,17 @@ jobs:
           lunch twrp_a8sqlte-eng
           mka recoveryimage -j$(nproc --all)
 
-      - name: Generate Disabled vbmeta.img (AVB 2.0 Bypass)
-        run: |
-          mkdir -p ~/out_artifacts
-          if [ -f ~/twrp/out/target/product/a8sqlte/vbmeta.img ]; then
-            cp ~/twrp/out/target/product/a8sqlte/vbmeta.img ~/out_artifacts/vbmeta.img
-          elif [ -x ~/twrp/out/host/linux-x86/bin/avbtool ]; then
-            ~/twrp/out/host/linux-x86/bin/avbtool make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
-          elif [ -x ~/twrp/prebuilts/python/linux-x86/2.7.5/bin/python ] && [ -f ~/twrp/external/avb/avbtool.py ]; then
-            ~/twrp/prebuilts/python/linux-x86/2.7.5/bin/python ~/twrp/external/avb/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
-          elif command -v python2 >/dev/null 2>&1 && [ -f ~/twrp/external/avb/avbtool.py ]; then
-            python2 ~/twrp/external/avb/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
-          else
-            git clone --depth=1 https://android.googlesource.com/platform/external/avb /tmp/avb_py3
-            python3 /tmp/avb_py3/avbtool.py make_vbmeta_image --flags 2 --padding_size 4096 --output ~/out_artifacts/vbmeta.img
-          fi
 
       - name: Package Odin Flashable .tar Archive
+        if: github.event.inputs.mode != 'inspect_only'
         run: |
           mkdir -p ~/out_artifacts
           cp ~/twrp/out/target/product/a8sqlte/recovery.img ~/out_artifacts/recovery.img
           if [ -f /tmp/has_seandroidenforce ]; then
             printf 'SEANDROIDENFORCE' >> ~/out_artifacts/recovery.img
           fi
+          python3 ~/twrp/system/tools/mkbootimg/unpack_bootimg.py --boot_img ~/out_artifacts/recovery.img --out /tmp/final_verify || true
+          ls -lh ~/out_artifacts/recovery.img
           cd ~/out_artifacts
           if [ -f vbmeta.img ]; then
             tar -H ustar -cvf twrp-sm-g887n-a8sqlte.tar recovery.img vbmeta.img
@@ -197,6 +326,7 @@ jobs:
           sha256sum * > SHA256SUMS.txt
 
       - name: Upload TWRP Artifacts
+        if: github.event.inputs.mode != 'inspect_only'
         uses: actions/upload-artifact@v4
         with:
           name: TWRP-SM-G887N-a8sqlte-twrp-11
